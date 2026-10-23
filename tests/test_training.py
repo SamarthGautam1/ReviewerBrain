@@ -122,10 +122,12 @@ class TestCollatorAndDataset:
     def test_collator_pads_and_masks(self):
         torch = pytest.importorskip("torch")
         rows = [
-            {"input_ids": [1, 2, 3], "labels": [-100, 5, 6],
-             "attention_mask": [1, 1, 1]},
-            {"input_ids": [4, 5], "labels": [-100, 6],
-             "attention_mask": [1, 1]},
+            {"input_ids": torch.tensor([1, 2, 3]),
+             "labels": torch.tensor([-100, 5, 6]),
+             "attention_mask": torch.tensor([1, 1, 1])},
+            {"input_ids": torch.tensor([4, 5]),
+             "labels": torch.tensor([-100, 6]),
+             "attention_mask": torch.tensor([1, 1])},
         ]
         batch = train_lora.Collator(pad_id=0)(rows)
         assert batch["input_ids"].tolist() == [[1, 2, 3], [4, 5, 0]]

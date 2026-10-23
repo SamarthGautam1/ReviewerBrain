@@ -19,6 +19,19 @@ import hashlib
 
 from reviewerbrain.inference import adapters
 
+LLAMA_CPP_DIAGNOSTIC_OPTIONS = {
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "top_k": 40,
+    "min_p": 0.05,
+    "seed": 20261015,
+    # Match llama-server's current default (n_predict/max_tokens = -1),
+    # but serialize it so the diagnostic output fully records the cap.
+    "max_tokens": -1,
+    "cache_prompt": False,
+    "timings_per_token": True,
+}
+
 
 class MockBackend:
     """Deterministic mock generator — NEVER a real model.
@@ -71,6 +84,53 @@ class OllamaBackend:
         return llm_client.chat(self.endpoint, self.model, messages,
                                self.options, timeout_s=self.timeout_s)
 
+
+
+class LlamaCppBackend:
+    """Local llama.cpp server with per-mode LoRA selection."""
+    name = "llama.cpp"
+    requires_model = True
+
+    def __init__(self, model="qwen2.5-coder-7b", endpoint=None,
+                 options=None, timeout_s=None, diagnostic=False):
+        from reviewerbrain.inference import llama_cpp_client
+
+        self.model = model
+        self.endpoint = endpoint or llama_cpp_client.DEFAULT_ENDPOINT
+        self.diagnostic = diagnostic
+        self.options = options or {}
+        if diagnostic:
+            self.options = dict(LLAMA_CPP_DIAGNOSTIC_OPTIONS)
+        self.timeout_s = timeout_s or llama_cpp_client.DEFAULT_TIMEOUT_S
+        self._adapter_state = {}
+        self._request_lora = None
+
+    def configure_for(self, mode, reviewer):
+        """Set LoRA scale for the requested mode and reviewer."""
+        from reviewerbrain.inference import llama_cpp_client
+
+        if self.diagnostic:
+            self._adapter_state = llama_cpp_client.request_lora_settings(
+                self.endpoint, mode, reviewer, timeout_s=self.timeout_s
+            )
+            self._request_lora = self._adapter_state["lora"]
+        else:
+            self._adapter_state = llama_cpp_client.configure_lora(
+                self.endpoint, mode, reviewer, timeout_s=self.timeout_s
+            )
+            self._request_lora = None
+
+    def generate(self, messages):
+        from reviewerbrain.inference import llama_cpp_client
+
+        text, meta = llama_cpp_client.chat(
+            self.endpoint, self.model, messages,
+            self.options, timeout_s=self.timeout_s,
+            request_lora=self._request_lora,
+        )
+        meta.update({key: value for key, value in self._adapter_state.items()
+                     if key != "lora"})
+        return text, meta
 
 class HFBackend:
     """In-process transformers+PEFT generation. GPU + weights machine only.

@@ -123,10 +123,11 @@ class TestRunReview:
         assert doc in blob                      # verbatim evidence in prompt
         assert REVIEWER in out["messages"][0]["content"]
 
-    def test_lora_requires_adapter(self):
+    def test_lora_requires_adapter(self, tmp_path):
         with pytest.raises(adapters.AdapterNotAvailable):
             pipe.run_review("lora", REVIEWER, make_record(),
-                            backends.MockBackend(), retriever=fake_retriever([]))
+                            backends.MockBackend(), retriever=fake_retriever([]),
+                            adapters_root=tmp_path)
 
     def test_lora_mode_uses_sft_template_no_retrieval(self, with_adapter):
         calls = []
@@ -169,6 +170,31 @@ class TestRunReview:
 
 
 class TestBackends:
+    def test_llama_cpp_diagnostic_uses_request_adapter_map(self, monkeypatch):
+        from reviewerbrain.inference import llama_cpp_client
+
+        def fail_global_switch(*args, **kwargs):
+            raise AssertionError("diagnostic must not change global LoRA state")
+
+        monkeypatch.setattr(llama_cpp_client, "configure_lora",
+                            fail_global_switch)
+        monkeypatch.setattr(llama_cpp_client, "request_lora_settings",
+                            lambda *args, **kwargs: {
+                                "lora": [{"id": 0, "scale": 1.0}],
+                                "active_adapter": REVIEWER,
+                                "lora_scale": 1.0,
+                                "loaded_adapters": 1,
+                            })
+
+        backend = backends.LlamaCppBackend(diagnostic=True)
+        backend.configure_for("lora_rag", REVIEWER)
+
+        assert backend._request_lora == [{"id": 0, "scale": 1.0}]
+        assert backend.options["cache_prompt"] is False
+        assert backend.options["timings_per_token"] is True
+        assert backend.options["max_tokens"] == -1
+        assert backend.options["seed"] == 20261015
+
     def test_mock_deterministic_and_varying(self):
         a = backends.MockBackend().generate(
             [{"role": "system", "content": "s"},

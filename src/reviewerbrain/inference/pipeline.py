@@ -82,6 +82,8 @@ def run_review(mode, reviewer, rec, backend, retriever=None,
 
     template = prompts.load_template(MODE_TO_TEMPLATE[mode])
     messages = prompts.build_messages(template, rec, reviewer, retrieved)
+    if hasattr(backend, "configure_for"):
+        backend.configure_for(mode, reviewer)
     text, meta = backend.generate(messages)
     return {
         "reviewer": reviewer,

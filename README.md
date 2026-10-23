@@ -75,7 +75,7 @@ reviewer history → SFT → reviewer-specific LoRA (Kaggle, pending)
 | `configs/prompts/` | Versioned inference/SFT prompts (`baseline_v1`, `rag_v1`, `sft_v1`) |
 | `configs/training/` | LoRA/QLoRA training configuration (validated by tests) |
 | `kaggle/` | Kaggle GPU training notebook + workflow guide |
-| `ui/` | Streamlit demonstration UI (mock/loopback backends) |
+| `ui/` | Streamlit research workbench for local llama.cpp inference |
 | `adapters/`, `checkpoints/` | LoRA adapters + training checkpoints (gitignored — trained on Kaggle) |
 | `indexes/chroma/v2/` | Validated ChromaDB indexes (generated, gitignored) |
 | `evaluations/heldout/` | Frozen 496-query held-out evaluation artifact (LFS) |
@@ -164,13 +164,13 @@ python scripts/inference/evaluate_generations.py \
     --run-dir evaluations/inference/<run> [--bertscore]
 ```
 
-Four-mode pipeline (mock backend by default — no model loading; add
-`--backend ollama` for a local server, adapters after a Kaggle run):
+Four-mode pipeline (the CLI retains its research backends; the UI is
+llama.cpp-only):
 
 ```bash
 python scripts/training/build_sft_dataset.py          # SFT data (deterministic)
 python scripts/inference/run_pipeline.py --tag <run> --mode all
-streamlit run ui/app.py                               # demonstration UI
+streamlit run ui/app.py                               # local llama.cpp review UI
 ```
 
 ## Future Work

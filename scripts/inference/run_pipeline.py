@@ -52,13 +52,17 @@ def parse_args(argv=None):
     p.add_argument("--queries", type=int, default=10)
     p.add_argument("--query-ids", default=None,
                    help="comma-separated query_ids (overrides --queries)")
-    p.add_argument("--backend", choices=["mock", "ollama"], default="mock")
+    p.add_argument("--backend", choices=["mock", "ollama", "llama.cpp"], default="mock")
     p.add_argument("--model", default="qwen2.5-coder:7b",
                    help="model name for the ollama backend")
     p.add_argument("--endpoint", default=None,
                    help="ollama endpoint (loopback only)")
     p.add_argument("--tag", required=True)
     p.add_argument("--force", action="store_true")
+    p.add_argument("--diagnostic", action="store_true",
+                   help="capture llama.cpp cache/timing metadata with per-request LoRA")
+    p.add_argument("--confirm-server-cache-disabled", action="store_true",
+                   help="confirm llama-server was started with --cache-ram 0 (diagnostic only)")
     p.add_argument("--dry-run", action="store_true",
                    help="build prompts, skip generation (no backend call)")
     p.add_argument("--print", action="store_true")
@@ -95,11 +99,23 @@ def pick_queries(args):
 def build_backend(args):
     if args.backend == "mock":
         return backends.MockBackend()
-    return backends.OllamaBackend(args.model, endpoint=args.endpoint)
+    if args.backend == "ollama":
+        return backends.OllamaBackend(args.model, endpoint=args.endpoint)
+    return backends.LlamaCppBackend(args.model, endpoint=args.endpoint,
+                                    diagnostic=args.diagnostic)
 
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.diagnostic and args.backend != "llama.cpp":
+        raise SystemExit("--diagnostic requires --backend llama.cpp")
+    if args.diagnostic and not args.confirm_server_cache_disabled:
+        raise SystemExit("--diagnostic requires confirmation that the server "
+                         "was started with --cache-ram 0")
+    if args.confirm_server_cache_disabled and not args.diagnostic:
+        raise SystemExit("--confirm-server-cache-disabled requires --diagnostic")
+    if args.diagnostic and args.dry_run:
+        raise SystemExit("--diagnostic cannot be combined with --dry-run")
     modes = resolve_modes(args.mode)
     for m in modes:
         pipe.check_mode(m)
@@ -108,7 +124,7 @@ def main(argv=None):
     adapter_state = {r: adapters.has_adapter(r) for r in reviewers}
     unavailable = [(m, r) for m in modes for r in reviewers
                    if pipe.mode_uses_adapter(m) and not adapter_state[r]]
-    if unavailable and args.backend == "ollama":
+    if unavailable and args.backend in ("ollama", "llama.cpp"):
         # real generation with a missing adapter is a hard error unless
         # the user excluded those modes up front
         missing = ", ".join(f"{m}/{r}" for m, r in unavailable)
@@ -126,10 +142,17 @@ def main(argv=None):
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "harness": "run_pipeline.py",
         "backend": args.backend,
-        "model": (args.model if args.backend == "ollama"
+        "model": (args.model if args.backend in ("ollama", "llama.cpp")
                   else backends.MockBackend.name),
         "endpoint": args.endpoint,
         "dry_run": args.dry_run,
+        "diagnostic": ({
+            "request_settings": backends.LLAMA_CPP_DIAGNOSTIC_OPTIONS,
+            "per_request_lora": True,
+            "server_cache_ram_mib_required": 0,
+            "server_cache_ram_zero_confirmed": args.confirm_server_cache_disabled,
+            "server_cache_ram_zero_verifiable_from_api": False,
+        } if args.diagnostic else None),
         "modes": modes,
         "mode_templates": {m: pipe.MODE_TO_TEMPLATE[m] for m in modes},
         "adapters_available": adapter_state,
@@ -151,7 +174,7 @@ def main(argv=None):
                     "reviewer": reviewer,
                     "mode": mode,
                     "prompt_template": pipe.MODE_TO_TEMPLATE[mode],
-                    "model": (args.model if args.backend == "ollama"
+                    "model": (args.model if args.backend in ("ollama", "llama.cpp")
                               else DEFAULT_MOCK),
                     "file": held_rec["file"],
                     "pr_number": held_rec["query_pr_number"],

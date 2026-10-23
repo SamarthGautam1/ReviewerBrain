@@ -19,7 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from reviewerbrain.inference import (llm_client, outputs, prompts,  # noqa: E402
+from reviewerbrain.inference import (llama_cpp_client, llm_client, outputs, prompts,  # noqa: E402
                                      heldout_queries)
 
 # Non-slug components are exactly what the slug check exists to reject:
@@ -140,6 +140,82 @@ class TestLLMPolicy:
             0] in ("http", "https")
         scheme, host, port = llm_client.validate_endpoint("http://localhost:11434")
         assert host == "localhost" and port == 11434
+
+
+class TestLlamaCppDiagnostic:
+    def test_request_lora_settings_selects_per_request_adapter(self, monkeypatch):
+        loaded = [
+            {"id": 0, "path": ".\\adapters\\thockin\\adapter.gguf"},
+            {"id": 1, "path": ".\\adapters\\ezyang\\adapter.gguf"},
+        ]
+        monkeypatch.setattr(llama_cpp_client, "list_lora_adapters",
+                            lambda *args, **kwargs: loaded)
+
+        base = llama_cpp_client.request_lora_settings(
+            "http://127.0.0.1:8080", "base_rag", "thockin")
+        lora = llama_cpp_client.request_lora_settings(
+            "http://127.0.0.1:8080", "lora_rag", "thockin")
+        ezyang = llama_cpp_client.request_lora_settings(
+            "http://127.0.0.1:8080", "lora", "ezyang")
+
+        assert base["lora"] == [{"id": 0, "scale": 0.0},
+                                {"id": 1, "scale": 0.0}]
+        assert lora["lora"] == [{"id": 0, "scale": 1.0},
+                                {"id": 1, "scale": 0.0}]
+        assert lora["active_adapter"] == "thockin"
+        assert ezyang["lora"] == [{"id": 0, "scale": 0.0},
+                                  {"id": 1, "scale": 1.0}]
+        assert ezyang["active_adapter"] == "ezyang"
+
+    def test_chat_serializes_diagnostic_controls_and_captures_metadata(
+            self, monkeypatch):
+        captured = {}
+
+        class Response:
+            status_code = 200
+            text = ""
+
+            @staticmethod
+            def json():
+                return {
+                    "choices": [{"message": {"content": "review"},
+                                 "finish_reason": "stop"}],
+                    "usage": {
+                        "prompt_tokens": 12,
+                        "completion_tokens": 3,
+                        "prompt_tokens_details": {"cached_tokens": 0},
+                    },
+                    "timings": {"prompt_n": 12, "prompt_ms": 25.0,
+                                "predicted_n": 3, "predicted_ms": 9.0},
+                    "system_fingerprint": "b11514-de7fa0a3c",
+                }
+
+        def fake_post(url, **kwargs):
+            captured["url"] = url
+            captured.update(kwargs)
+            return Response()
+
+        monkeypatch.setattr(llama_cpp_client.requests, "post", fake_post)
+        text, meta = llama_cpp_client.chat(
+            "http://127.0.0.1:8080", "qwen2.5-coder-7b",
+            [{"role": "user", "content": "private prompt"}],
+            {"seed": 20261015, "max_tokens": -1,
+             "cache_prompt": False,
+             "timings_per_token": True},
+            request_lora=[{"id": 0, "scale": 1.0}],
+        )
+
+        assert text == "review"
+        assert captured["json"]["cache_prompt"] is False
+        assert captured["json"]["timings_per_token"] is True
+        assert captured["json"]["max_tokens"] == -1
+        assert captured["json"]["lora"] == [{"id": 0, "scale": 1.0}]
+        assert "messages" not in meta["request_settings"]
+        assert meta["request_settings"]["seed"] == 20261015
+        assert meta["prompt_tokens_cached"] == 0
+        assert meta["server_timings"]["prompt_ms"] == 25.0
+        assert meta["server_build"] == "b11514-de7fa0a3c"
+        assert meta["done_reason"] == "stop"
 
 
 class TestOutputs:
