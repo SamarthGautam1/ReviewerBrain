@@ -1,185 +1,167 @@
 # ReviewerBrain
 
-ReviewerBrain replicates the review behavior of a specific GitHub code
-reviewer — not a generic reviewer — by converting that person's historical
-PR review comments into a reviewer-specific retrieval knowledge base (RAG)
-and fine-tuning reviewer-specific LoRA adapters on the same data. All
-development runs locally with no cloud APIs and no data egress; LoRA
-training is the one deliberate exception — it runs as a self-contained
-workflow on Kaggle GPU.
+**Capturing and Replicating Reviewer Expertise Using Locally Deployed LLMs**
 
-## Problem
+ReviewerBrain is a research project investigating whether reviewer-specific retrieval and parameter-efficient fine-tuning can shape code-review behavior toward a particular reviewer's historical feedback. General-purpose LLMs can review code; reproducing the preferences, concerns, and feedback style of one human reviewer is a separate challenge. ReviewerBrain combines retrieval-augmented generation (RAG) over that reviewer's past comments with a separately trained LoRA/QLoRA adapter. The project does not establish that reviewer behavior has been successfully replicated or that any mode is superior.
 
-Senior maintainers review new code with strong personal conventions: what
-they look at first, what they always ask about, how terse or verbose they
-are. Generic LLM review does not capture any individual's judgment. The
-question ReviewerBrain studies is: given one reviewer's history, how well
-can we retrieve the historical reviews that matter for a new diff, and
-eventually generate the review that reviewer would have written?
+The current workbench supports two reviewer profiles, four research modes, and local inference through llama.cpp. RAG indexes and held-out retrieval artifacts are implemented. The adapter training workflow is implemented, but its provenance and training outcomes are not established in the repository; reviewer-fidelity conclusions require independent human evaluation.
 
-## Core Idea
+## Research objective
 
-Each reviewer's merged-PR history is mined into `(diff hunk → review
-comment)` pairs. The pairs are cleaned, represented in a comment-first
-embedding format, and indexed per reviewer in a local vector database.
-Given a new diff, the system retrieves the most similar historical reviews
-from that reviewer — reusable reviewer-specific knowledge that later
-conditions a fine-tuned local model.
+The project asks whether reviewer-specific historical evidence, reviewer-specific fine-tuning, or their combination changes the issues and feedback generated for new code diffs. The intended setting is local inference: the Streamlit UI calls a loopback llama.cpp server, which must be started separately. Training is a distinct Kaggle GPU workflow.
 
-## Current Pipeline
+## Key features
 
+- Historical PR review collection, cleaning, and reviewer-specific SFT preparation.
+- PR-level held-out splitting and filtering to prevent held-out PRs from entering retrieval results or SFT data.
+- Comment-first embeddings and reviewer-specific ChromaDB retrieval indexes.
+- Four separately implemented generation modes with versioned prompts.
+- A Streamlit workbench for reviewer selection, diff input, generation, and diagnostics.
+- Retrieval, latency, token, automated-analysis, and blinded human-annotation tooling. Tooling and artifacts do not by themselves constitute validated review-quality results.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[GitHub PR review history] --> B[Collection and cleaning]
+    B --> C[Reviewer-specific examples]
+    C --> D[PR-level held-out split]
+    D --> E[Comment-first embeddings]
+    E --> F[Per-reviewer ChromaDB indexes]
+    C --> G[Leakage-guarded SFT dataset]
+    G --> H[QLoRA training workflow on Kaggle GPU]
+    H -. adapter artifacts, when available .-> I[Local llama.cpp server]
+    F --> J[Four-mode inference pipeline]
+    I --> J
+    J --> K[Streamlit workbench]
+    J --> L[Evaluation and human review]
 ```
-GitHub history → preprocessing → reviewer-specific knowledge (RAG index)
-              → retrieval ─┐
-reviewer history → SFT → reviewer-specific LoRA (Kaggle, pending)
-                           ▼
-              four-mode generation (base / base_rag / lora / lora_rag)
-              → personalized review → demo UI
-```
 
-## Current Status
+Collection, preprocessing, retrieval, inference modes, evaluation tooling, and the UI are implemented. Adapters are external generated artifacts and are not tracked. The configured Kaggle training workflow has not been documented as completed with traceable training reports. The diagram describes the implemented workflow, not an assertion that every stage has produced a validated result.
 
-- **Data collection: complete** for the current experiment
-  (thockin/kubernetes, ezyang/pytorch — see `data/raw/`).
-- **Preprocessing: complete** — 1,995 thockin + 669 ezyang cleaned examples
-  (2,664 combined), produced by `scripts/data/clean_dataset.py` plus
-  `scripts/data/apply_clean_amendments.py`.
-- **RAG: validated** — comment-first representation, ChromaDB cosine
-  indexes, deterministic leakage-free held-out evaluation (496 queries).
-- **Quantum-inspired retrieval (fidelity = cos²): evaluated** — produced
-  *no measurable advantage* over cosine; cosine is the frozen metric.
-- **Local LLM baseline + RAG inference: piloted** — Ollama +
-  `qwen2.5-coder:7b` (Q4_K_M, RTX 4050 6 GB, greedy decoding), generic
-  baseline vs RAG-conditioned prompts on 20 deterministic held-out queries
-  (`evaluations/reports/local_llm_baseline.md`).
-- **SFT data pipeline + LoRA/QLoRA training implementation: complete** —
-  leakage-guarded reviewer-specific SFT datasets, validated QLoRA
-  configuration, Kaggle GPU training workflow, adapter registry, and the
-  four-mode pipeline (`base` / `base_rag` / `lora` / `lora_rag`) with a
-  demonstration UI. See `docs/methodology/lora_training.md`.
-- **LoRA/QLoRA training: NOT yet performed** — no adapter, checkpoint, or
-  training result exists. The Kaggle workflow (`kaggle/`) is ready; the
-  expensive step runs there, not locally.
-- **Four-mode generation evaluation: NOT started** (planned after the
-  first Kaggle training run).
+### Research modes
 
-## Repository Structure
-
-| Directory | Contents |
-|---|---|
-| `data/raw/` | Raw PR-level JSONL datasets (Git LFS) + reviewer-candidate CSV |
-| `data/processed/` | Cleaned + SFT datasets (generated, gitignored, regenerable) |
-| `src/reviewerbrain/` | Source package: representation, embeddings, split, metrics, config, training (SFT + config), inference (modes, adapters, backends) |
-| `scripts/` | Runnable CLIs: `data/`, `retrieval/`, `evaluation/`, `inference/`, `training/` |
-| `configs/rag/default.yaml` | Frozen RAG configuration (mirrored by tests) |
-| `configs/prompts/` | Versioned inference/SFT prompts (`baseline_v1`, `rag_v1`, `sft_v1`) |
-| `configs/training/` | LoRA/QLoRA training configuration (validated by tests) |
-| `kaggle/` | Kaggle GPU training notebook + workflow guide |
-| `ui/` | Streamlit research workbench for local llama.cpp inference |
-| `adapters/`, `checkpoints/` | LoRA adapters + training checkpoints (gitignored — trained on Kaggle) |
-| `indexes/chroma/v2/` | Validated ChromaDB indexes (generated, gitignored) |
-| `evaluations/heldout/` | Frozen 496-query held-out evaluation artifact (LFS) |
-| `evaluations/inference/` | LLM run artifacts: generations, manifests, metrics (generated, gitignored) |
-| `evaluations/reports/` | Reports for the validated representation, evaluation, and local-LLM baseline |
-| `docs/methodology/` | Reproducibility documentation (RAG + LoRA training) |
-| `docs/experiments/` | Historical stage reports (audit, cleaning, v1 RAG) |
-| `experiments/archive/` | Superseded scripts (v1 RAG) |
-| `tests/` | Unit tests: representation, split, paths, config, SFT data, training, pipeline |
-
-Source vs generated: everything under `src/`, `scripts/`, `configs/`,
-`tests/`, `docs/`, `kaggle/`, `ui/` is source; `data/processed/`,
-`indexes/`, `evaluations/inference/`, `adapters/`, `checkpoints/` are
-generated (see `docs/methodology/rag_reproduction.md` and
-`docs/methodology/lora_training.md` for exact regeneration commands).
-
-## Current RAG Configuration (frozen)
-
-- Embedding model: `all-MiniLM-L6-v2`, 384 dims, 256-token window, CPU
-- Document: comment-first — `Reviewer comment / File / Relevant diff`,
-  diff anchored-trimmed to the commented line (exact rule in
-  `src/reviewerbrain/retrieval/representation.py`)
-- Index: ChromaDB, cosine space, per-reviewer collections
-  (`indexes/chroma/v2/`)
-- Retrieval: top-k = 3, cosine gate ≥ 0.5 (results below dropped)
-- Evaluation split: per reviewer, every 5th PR (sorted by number) held out
-
-## LoRA fine-tuning stage (implemented — training pending)
-
-Four deliberately separate generation modes
-(`reviewerbrain.inference.pipeline`):
-
-| mode | prompt | retrieval | adapter |
+| Mode | Prompt | Retrieval | Reviewer adapter |
 |---|---|---|---|
-| `base` | `baseline_v1` | — | — |
-| `base_rag` | `rag_v1` | frozen RAG (top-3, gate ≥ 0.5) | — |
-| `lora` | `sft_v1` | — | reviewer-specific |
-| `lora_rag` | `rag_v1` | frozen RAG | reviewer-specific |
+| `base` | `baseline_v1` | No | No |
+| `base_rag` | `rag_v1` | Yes | No |
+| `lora` | `sft_v1` | No | Yes |
+| `lora_rag` | `rag_v1` | Yes | Yes |
 
-- SFT data: PR-level leakage guards (frozen held-out PRs fully excluded,
-  deterministic PR-level validation carve-out, `follow_up_patch` never
-  rendered, RAG examples never used as training data). Built with
-  `scripts/training/build_sft_dataset.py` → `data/processed/sft/`.
-- Training: QLoRA on `Qwen2.5-Coder-7B-Instruct`, one unmerged adapter
-  per reviewer, configured entirely by
-  `configs/training/lora_qwen25coder7b.yaml`; executed on Kaggle GPU via
-  `kaggle/train_lora.ipynb` (see `kaggle/README.md`). The local machine
-  never loads a model.
-- Status: implemented and unit-tested; **no adapter or training result
-  exists yet** — `docs/methodology/lora_training.md` is the methodology
-  and run log.
+Base inference uses the base model and a general baseline prompt. RAG retrieves up to three similar historical review examples from the selected reviewer index (cosine threshold 0.5) and includes them in the prompt. LoRA inference activates the selected reviewer's adapter. The combined mode does both. Prompt templates differ between modes, so comparisons are comparisons of system bundles and do not isolate the causal effect of retrieval or fine-tuning.
 
-## Evaluation
+## Technology stack
 
-Held-out evaluation over 496 leakage-free queries (same-file hit@1/3/5 =
-24.6/34.7/40.1%; same-directory 37.9/50.4/56.9%). Relevance is measured by
-objective file-location proxies, not human labels — retrieval validation
-only. **Reviewer-style generation has NOT been validated**; whether the
-system reproduces a reviewer's voice is a question for the (not yet
-started) fine-tuning stage. Known limitations are listed in
-`evaluations/reports/rag_evaluation.md`.
+| Component | Role |
+|---|---|
+| Python | Data, retrieval, inference orchestration, evaluation, and UI |
+| PyTorch, Transformers, PEFT, bitsandbytes | GPU-side QLoRA training workflow; dependencies are isolated in `requirements-training.txt` |
+| Qwen2.5-Coder-7B-Instruct | Configured Hugging Face training base model |
+| llama.cpp | Only inference backend exposed by the current Streamlit UI; serves a local GGUF model and optional LoRA adapters |
+| Streamlit | Local research workbench in `ui/app.py` |
+| ChromaDB | Persistent vector indexes, one collection per reviewer plus a combined collection |
+| Sentence Transformers, `all-MiniLM-L6-v2` | CPU embedding generation; 384-dimensional embeddings |
 
-## Reproduction
+The inference endpoint defaults to `http://127.0.0.1:8080`. The UI does not start the model server. The project also contains other experimental CLI backends, but Ollama is not a UI backend.
 
-```bash
+## Setup and UI usage (Windows PowerShell)
+
+### Install the project
+
+The raw reviewer datasets and held-out query artifact are tracked with Git LFS. Install Git LFS before cloning so those files are populated.
+
+```powershell
+git lfs install
+git clone https://github.com/SamarthGautam1/ReviewerBrain.git
+Set-Location ReviewerBrain
+py -3.10 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e .
 python -m pip install -r requirements.txt
-# then see docs/methodology/rag_reproduction.md for the exact,
-# step-by-step reproduction commands (cleaning → indexes → evaluation)
 ```
 
-Local-LLM review generation (requires a running Ollama server on
-127.0.0.1:11434 and the `qwen2.5-coder:7b` model):
+`pyproject.toml` requires Python 3.10 or newer. `requirements.txt` contains retrieval, embedding, data, and test dependencies; it pins PyTorch and related packages, which may require a compatible Python/platform combination. Training-only GPU dependencies belong to `requirements-training.txt` and the Kaggle workflow; they are not needed to launch the UI. The repo's license is Apache-2.0 (`LICENSE`).
 
-```bash
-python scripts/inference/run_review_generation.py --tag <run> --queries 10 --mode both
-python scripts/inference/evaluate_generations.py \
-    --run-dir evaluations/inference/<run> [--bertscore]
+### Model and adapter files
+
+Model weights and trained adapters are not tracked in Git. Obtain a llama.cpp-compatible GGUF build of the configured Qwen2.5-Coder-7B model separately. For LoRA modes, obtain PEFT adapter directories containing `adapter_config.json` and `adapter_model.safetensors` and place them at `adapters/thockin/` and `adapters/ezyang/`, respectively. These local paths are ignored by Git. The training configuration names `Qwen/Qwen2.5-Coder-7B-Instruct` as the training base; that Hugging Face model is distinct from the GGUF serving file. Adapter presence and compatibility must be verified for the GGUF build and llama.cpp version in use.
+
+Start a llama.cpp server in a separate PowerShell window. Adjust the executable and model paths to your local installation. The following uses the llama.cpp server's `--lora` option to load both reviewer adapters at startup:
+
+```powershell
+& 'C:\path\to\llama-server.exe' `
+  --model 'D:\models\qwen2.5-coder-7b-instruct.gguf' `
+  --lora 'D:\New folder\ReviewerBrain\adapters\thockin' `
+  --lora 'D:\New folder\ReviewerBrain\adapters\ezyang' `
+  --host 127.0.0.1 `
+  --port 8080
 ```
 
-Local-LLM review generation (requires a running Ollama server on
-127.0.0.1:11434 and the `qwen2.5-coder:7b` model):
+The exact server binary, GGUF file, and adapter paths are machine-specific and are not supplied by the repository. The UI uses llama.cpp's adapter listing and control API to select the requested reviewer and disable adapters for base modes. Confirm that your llama.cpp build accepts the adapter format and multiple `--lora` arguments. The endpoint constant is in `src/reviewerbrain/inference/llama_cpp_client.py`; changing it is a source configuration change.
 
-```bash
-python scripts/inference/run_review_generation.py --tag <run> --queries 10 --mode both
-python scripts/inference/evaluate_generations.py \
-    --run-dir evaluations/inference/<run> [--bertscore]
+Launch the workbench from the repository root in another PowerShell window:
+
+```powershell
+streamlit run ui/app.py
 ```
 
-Four-mode pipeline (the CLI retains its research backends; the UI is
-llama.cpp-only):
+Open [http://localhost:8501](http://localhost:8501). Select **thockin** or **ezyang**, enter a file path and PR title/context, paste a diff or upload a `.diff`, `.patch`, or `.txt` file, then choose `base`, `base_rag`, `lora`, or `lora_rag` and generate. The result panel shows generated findings, elapsed time and token metadata when returned, retrieved examples for RAG modes, prompt details, and request diagnostics. Diff input is capped at 6,000 characters and PR description at 1,000. Adapter modes require the selected adapter to be present and loaded by the server.
 
-```bash
-python scripts/training/build_sft_dataset.py          # SFT data (deterministic)
-python scripts/inference/run_pipeline.py --tag <run> --mode all
-streamlit run ui/app.py                               # local llama.cpp review UI
+## Data and preparation
+
+The tracked raw JSONL datasets are Git LFS files: 839 Kubernetes PRs for `thockin` and 499 PyTorch PRs for `ezyang`. Cleaned data, SFT data, and Chroma indexes are generated locally and ignored by Git. The cleaning pipeline and reproducibility details are in [`docs/methodology/rag_reproduction.md`](docs/methodology/rag_reproduction.md).
+
+Data cleaning and approved amendments emit JSONL sections to stdout; they do not directly write the processed files. Index building expects those processed files to be in place. Follow the complete, verified regeneration procedure in [`docs/methodology/rag_reproduction.md`](docs/methodology/rag_reproduction.md) rather than running the scripts without their required output handling. Once the cleaned corpora are available, build the leakage-guarded SFT data with:
+
+```powershell
+python scripts/training/build_sft_dataset.py
 ```
 
-## Future Work
+For adapter training, follow [`kaggle/README.md`](kaggle/README.md). The workflow is designed for a Kaggle GPU and requires cleaned corpora to be attached there. It is not a local UI setup step, and no trained adapter or training result is distributed in Git.
 
-- Run the Kaggle QLoRA training (`kaggle/train_lora.ipynb`) and log the
-  run in `docs/methodology/lora_training.md`
-- Four-mode generation evaluation over the held-out queries
-  (`scripts/inference/run_pipeline.py`) — including whether LoRA closes
-  the reviewer-concern gap RAG alone did not
-- Optional longer-context embedding experiment (MiniLM's 256-token window
-  is the main representation constraint)
-- Human evaluation of generated reviews
+## Evaluation methodology and status
+
+The retrieval evaluator uses a deterministic per-reviewer PR-level split: every fifth sorted unique PR is held out, and all examples from held-out PRs are excluded from the retrieval index. The frozen retrieval setup uses comment-first representation, `all-MiniLM-L6-v2`, cosine similarity, top three results, and a 0.5 similarity gate. The committed held-out artifact contains 496 retrieval queries. Retrieval metrics are file/directory-location proxies, not direct measurements of review quality.
+
+The inference harness records the mode, prompt, retrieval evidence, backend metadata, latency, and token counts where available. Evaluation scripts include reference-match and automated issue-quality analysis plus preparation and scoring workflows for blinded annotations. `score_query` only scores complete, verified reference inventories and adjudicated findings. The local 2026 evaluation artifacts include 200 generated records across 50 queries and four modes, but their provenance notes that adapter training provenance needs resolution. The automated judge failed its discrimination check, and the human rating sheet has no scores. Issue-quality metrics remain pending human adjudication. These artifacts do not support claims of accuracy, reviewer fidelity, speedup, significance, or superiority.
+
+Human review is needed to assess correctness, relevance, localization, actionability, severity, false positives, and reviewer fidelity. The current sample is limited, prompt templates differ by mode, and historical comments are incomplete evidence of all issues in a change. See [`evaluations/reports/rag_evaluation.md`](evaluations/reports/rag_evaluation.md) and the generated research report under `evaluations/finalization/` for methodology and limitations; generated evaluation artifacts are not all committed.
+
+## Tests
+
+Run the repository's test suite from the root:
+
+```powershell
+python -m pytest
+```
+
+The test suite covers configuration, data splitting and leakage guards, retrieval representation, inference modes, evaluation utilities, and path handling. It does not download or run the 7B model.
+
+## Repository map
+
+| Path | Contents |
+|---|---|
+| `src/reviewerbrain/` | Retrieval, embeddings, evaluation, training-data, and inference modules |
+| `scripts/data/` | Data collection, audit, and cleaning CLIs |
+| `scripts/retrieval/` | Chroma index construction |
+| `scripts/training/` | SFT preparation and LoRA/QLoRA training entry points |
+| `scripts/inference/` | Four-mode pipeline and generation evaluation CLIs |
+| `scripts/evaluation/` | Held-out, automated, and annotation evaluation workflows |
+| `configs/` | RAG, prompt, and training configurations |
+| `data/raw/` | Git LFS source datasets |
+| `evaluations/heldout/` | Tracked held-out retrieval query artifact |
+| `kaggle/` | GPU training notebook and workflow guide |
+| `ui/app.py` | Streamlit local research workbench |
+| `tests/` | Unit and workflow tests |
+
+## Current limitations and next steps
+
+- Confirm adapter artifacts and training provenance, then document reproducible training runs.
+- Complete blinded human adjudication of issue quality and reviewer fidelity.
+- Expand the held-out sample and investigate system-level differences with prompts and adapter provenance controlled.
+- Test model and adapter compatibility across documented llama.cpp builds and hardware.
+
+## License
+
+The repository includes an [Apache License 2.0](LICENSE).
